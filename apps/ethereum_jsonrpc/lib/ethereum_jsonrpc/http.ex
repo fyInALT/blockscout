@@ -31,7 +31,7 @@ defmodule EthereumJSONRPC.HTTP do
 
     with {:ok, %{body: body, status_code: code}} <- http.json_rpc(url, json, headers(), http_options),
          {:ok, json} <-
-           decode_json(request: [url: url, body: json, headers: headers()], response: [status_code: code, body: body]),
+           decode_single(method, code, body, url, json),
          {:ok, response} <- handle_response(json, code) do
       {:ok, response}
     else
@@ -215,6 +215,29 @@ defmodule EthereumJSONRPC.HTTP do
           {:error, {:bad_response, request_url}}
       end
     end
+  end
+
+  # A public-01 endpoint can report a binding conflict with a non-JSON
+  # body. Preserve that signal before the generic decoder loses the status.
+  defp decode_single("eth_getBlockAggregation8288", 409, _, _, _), do: {:error, :conflict}
+
+  # A malformed success must not be treated like a denied raw-byte request.
+  defp decode_single("eth_getBlockAggregation8288", 200, body, _, _) do
+    case Utils.JSON.decode(body) do
+      {:ok, %{"result" => _} = response} when not is_map_key(response, "error") ->
+        {:ok, response}
+
+      {:ok, %{"error" => %{"code" => code, "message" => message}} = response}
+      when not is_map_key(response, "result") and is_integer(code) and is_binary(message) ->
+        {:ok, response}
+
+      _ ->
+        {:error, :conflict}
+    end
+  end
+
+  defp decode_single(_, code, body, url, json) do
+    decode_json(request: [url: url, body: json, headers: headers()], response: [status_code: code, body: body])
   end
 
   defp handle_response(resp, 200) do

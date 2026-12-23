@@ -8,4 +8,17 @@
 - [x] Exercise PostgreSQL replay, reorg, restart, failure and HTTP API paths.
 - [ ] Confirm retained proof bytes and Lighthouse/Dora agreement against two live finalized blocks.
 - [ ] Qualify genesis-to-head catch-up and trace, token and contract calls before rollout.
-- [ ] Implement the Blockscout frontend pages in the separate frontend repository.
+- [x] Implement the [frontend pages](https://github.com/fyInALT/blockscout-frontend/pull/1) in the separate frontend repository.
+- [ ] Qualify the paired production images and public navigation with live indexed data.
+
+## Public-01 proof conflicts
+
+- [x] Reproduce conflicting Dora responses and distinguish temporary unavailability.
+- [x] Test HTTP handling, durable mismatch, recovery, and branch changes.
+- [x] Replay public-01 transactions and proof bytes.
+
+## Follow-up review
+
+- [x] Exercise ETH2030 RPC errors through the production HTTP transport.
+- [x] Preserve source-specific recovery requirements across outages and restarts.
+- [x] Re-run the relevant suites and public capture replays, then review rollout gaps.
