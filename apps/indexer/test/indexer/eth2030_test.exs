@@ -303,6 +303,7 @@ defmodule Indexer.ETH2030Test do
       "execution_hash" => block.hash,
       "execution_number" => 10,
       "root" => root,
+      "envelope_root" => root,
       "slot" => 10,
       "profile" => ETH2030.profile(),
       "orphaned" => false,
@@ -327,14 +328,19 @@ defmodule Indexer.ETH2030Test do
       "data" => %{
         "message" => %{
           "beacon_block_root" => root,
-          "payload" => %{"block_hash" => block.hash, "dependency_proof" => r["dependencyProof"]}
+          "payload" => %{
+            "block_hash" => block.hash,
+            "slot_number" => "10",
+            "block_number" => "10",
+            "dependency_proof" => r["dependencyProof"]
+          }
         }
       }
     }
 
     responses = %{
       {:beacon, "/eth/v1/beacon/headers/10"} => %{
-        "data" => %{"root" => root, "canonical" => true}
+        "data" => %{"root" => root, "canonical" => true, "header" => %{"message" => %{"slot" => "10"}}}
       },
       {:dora, "/slot/#{root}/pqc?format=json"} => view,
       {:proof, "/slot/#{root}/pqc/proof"} => proof,
@@ -342,6 +348,117 @@ defmodule Indexer.ETH2030Test do
     }
 
     {responses, root}
+  end
+
+  test "EL commitment errors survive HTTP decoding and never fall back to another source" do
+    {block, r, _} = bundle()
+    bypass = Bypass.open()
+
+    rpc = fn path ->
+      fn method, params ->
+        request = EthereumJSONRPC.request(%{id: 1, method: method, params: params})
+
+        EthereumJSONRPC.HTTP.json_rpc(request,
+          http: EthereumJSONRPC.HTTP.HTTPoison,
+          urls: ["http://127.0.0.1:#{bypass.port}/#{path}"],
+          http_options: []
+        )
+      end
+    end
+
+    forbidden = fn _, _ -> flunk("EL conflict must not fall through to consensus") end
+
+    for {msg, i} <-
+          Enum.with_index([
+            "wrong block identity",
+            "invalid public frame",
+            "dependency commitment mismatch",
+            "proof commitment mismatch"
+          ]) do
+      path = "error-#{i}"
+
+      Bypass.expect_once(bypass, "POST", "/" <> path, fn conn ->
+        Plug.Conn.resp(conn, 200, Jason.encode!(%{id: 1, jsonrpc: "2.0", error: %{code: -32603, message: msg}}))
+      end)
+
+      assert :mismatch = Proof.fetch(block, rpc.(path), forbidden)
+    end
+
+    Bypass.expect_once(bypass, "POST", "/conflict", fn conn -> Plug.Conn.resp(conn, 409, "conflict") end)
+    assert :mismatch = Proof.fetch(block, rpc.("conflict"), forbidden)
+
+    for {invalid, i} <-
+          Enum.with_index(["not json", "{}", ~s({"result":null,"error":{"code":-32601,"message":"denied"}})]) do
+      path = "malformed-#{i}"
+      Bypass.expect_once(bypass, "POST", "/" <> path, fn conn -> Plug.Conn.resp(conn, 200, invalid) end)
+      assert :mismatch = Proof.fetch(block, rpc.(path), forbidden)
+    end
+
+    Bypass.expect_once(bypass, "POST", "/wrapped", fn conn ->
+      Plug.Conn.resp(conn, 500, Jason.encode!(%{error: %{code: -32603, message: "proof commitment mismatch"}}))
+    end)
+
+    assert :mismatch = Proof.fetch(block, rpc.("wrapped"), forbidden)
+
+    Bypass.stub(bypass, "POST", "/denied", fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+
+      case Jason.decode!(body)["params"] do
+        [_, true] -> Plug.Conn.resp(conn, 403, Jason.encode!(%{error: %{code: -32601, message: "denied"}}))
+        [_, false] -> Plug.Conn.resp(conn, 200, Jason.encode!(%{result: Map.delete(r, "dependencyProof")}))
+      end
+    end)
+
+    assert {:metadata, _} = Proof.fetch(block, rpc.("denied"), nil)
+
+    assert :unavailable =
+             Proof.fetch(block, fn _, _ -> {:error, %{code: -32603, message: "retained proof read failed"}} end, nil)
+  end
+
+  test "a healthy consensus source cannot clear an unresolved EL proof conflict" do
+    {block, r, proof} = bundle()
+    {responses, _} = consensus_responses(block, r, proof)
+    insert(:block, hash: block.hash, number: block.number, consensus: true, eth2030: block.header)
+    consensus = fn kind, path -> Map.fetch(responses, {kind, path}) end
+    bad = fn _, _ -> {:ok, Map.put(r, "dependencyProof", "0x")} end
+    assert Worker.process_one(bad, consensus) == "mismatch"
+
+    for retry <- [
+          fn _, _ -> {:error, :timeout} end,
+          fn
+            _, [_, true] -> {:error, :denied}
+            _, [_, false] -> {:ok, Map.delete(r, "dependencyProof")}
+          end
+        ] do
+      Repo.query!("UPDATE blocks SET eth2030_retry_at=NULL")
+      assert Worker.process_one(retry, consensus) == "mismatch"
+      assert Repo.query!("SELECT eth2030_proof_bytes FROM blocks").rows == [[nil]]
+    end
+
+    Repo.query!("UPDATE blocks SET eth2030_retry_at=NULL")
+    assert Worker.process_one(fn _, _ -> {:ok, r} end, consensus) == "bytes_matched"
+  end
+
+  test "a length disagreement requires fresh EL metadata as well as consensus bytes" do
+    {block, r, proof} = bundle()
+    {responses, _} = consensus_responses(block, r, proof)
+    insert(:block, hash: block.hash, number: block.number, consensus: true, eth2030: block.header)
+    consensus = fn kind, path -> Map.fetch(responses, {kind, path}) end
+    metadata = Map.delete(r, "dependencyProof")
+
+    rpc = fn data ->
+      fn
+        _, [_, true] -> {:error, :denied}
+        _, [_, false] -> {:ok, data}
+      end
+    end
+
+    wrong = Map.put(metadata, "proofBytes", "0x1")
+    assert Worker.process_one(rpc.(wrong), consensus) == "mismatch"
+    Repo.query!("UPDATE blocks SET eth2030_retry_at=NULL")
+    assert Worker.process_one(fn _, _ -> {:error, :timeout} end, consensus) == "mismatch"
+    Repo.query!("UPDATE blocks SET eth2030_retry_at=NULL")
+    assert Worker.process_one(rpc.(metadata), consensus) == "bytes_matched"
   end
 
   test "Dora conflicts take precedence over EL bytes, metadata and incomplete downloads" do
@@ -411,6 +528,87 @@ defmodule Indexer.ETH2030Test do
              Proof.fetch(block, raw, get.(put_in(absent, [view, "commitments", "committed_proof_hash"], @genesis)))
 
     assert :mismatch = Proof.fetch(block, fn _, [_, true] -> {:error, :conflict} end, nil)
+  end
+
+  test "Lighthouse header and envelope must name the requested slot and execution height" do
+    {block, r, proof} = bundle()
+    {responses, root} = consensus_responses(block, r, proof)
+    rpc = fn _, _ -> {:ok, r} end
+    header = {:beacon, "/eth/v1/beacon/headers/10"}
+    envelope = {:beacon, "/eth/v1/beacon/execution_payload_envelopes/#{root}"}
+
+    for key <- [
+          [header, "data", "header", "message", "slot"],
+          [envelope, "data", "message", "payload", "slot_number"],
+          [envelope, "data", "message", "payload", "block_number"]
+        ],
+        bad <- [nil, "11"] do
+      broken = put_in(responses, key, bad)
+
+      get = fn kind, path ->
+        if hd(key) == header and kind == :dora, do: flunk("wrong header must stop the lookup")
+        Map.fetch(broken, {kind, path})
+      end
+
+      assert :mismatch = Proof.fetch(block, rpc, get)
+    end
+  end
+
+  test "Dora outages are retryable only when all available binding fields agree" do
+    {block, r, proof} = bundle()
+    {responses, root} = consensus_responses(block, r, proof)
+    key = {:dora, "/slot/#{root}/pqc?format=json"}
+    view = responses[key]
+
+    waiting = %{
+      "profile" => ETH2030.profile(),
+      "root" => root,
+      "slot" => 10,
+      "orphaned" => false,
+      "finalized" => false,
+      "payload_available" => false,
+      "payload_canonical" => "unavailable",
+      "envelope_root" => "",
+      "execution_number" => 0,
+      "execution_hash" => "",
+      "builder_bid" => %{"block_hash" => block.hash, "slot" => 10},
+      "error" => "Execution payload envelope is unavailable; retry after it arrives"
+    }
+
+    missing =
+      waiting
+      |> Map.delete("builder_bid")
+      |> Map.merge(%{"slot" => 0, "payload_canonical" => "", "error" => "Retained beacon block is unavailable"})
+
+    unknown = Map.put(view, "payload_canonical", "unavailable")
+
+    get = fn data ->
+      fn
+        :dora, _ -> {:ok, data}
+        :proof, _ -> flunk("must not download proof before canonicality is established")
+        kind, path -> Map.fetch(responses, {kind, path})
+      end
+    end
+
+    raw = fn _, _ -> {:ok, r} end
+
+    for data <- [missing, waiting, unknown, put_in(unknown, ["commitments", "status"], "unavailable")] do
+      assert {:ok, ^proof, nil} = Proof.fetch(block, raw, get.(data))
+      assert :unavailable = Proof.fetch(block, fn _, _ -> {:error, :pruned} end, get.(data))
+    end
+
+    for data <- [
+          Map.put(missing, "root", @genesis),
+          Map.put(waiting, "execution_hash", @genesis),
+          Map.put(waiting, "error", "Execution envelope does not bind to the requested beacon root"),
+          Map.put(waiting, "commitments", %{"status" => "mismatch"}),
+          put_in(waiting, ["builder_bid", "block_hash"], @genesis),
+          put_in(unknown, ["commitments", "public_summary"], "mismatch"),
+          Map.put(unknown, "envelope_root", @genesis),
+          Map.put(unknown, "payload_canonical", "orphaned")
+        ] do
+      assert :mismatch = Proof.fetch(block, raw, get.(data))
+    end
   end
 
   test "HTTP conflict is distinct from temporary absence across all consensus endpoints" do

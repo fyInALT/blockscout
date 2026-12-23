@@ -70,8 +70,8 @@ defmodule Indexer.ETH2030.Worker do
 
       [[key, number, header, lease, previous]] ->
         block = %{hash: ETH2030.hex(key), number: number, header: header}
-        result = Proof.fetch(block, rpc, consensus)
-        {metadata, proof, retry} = reconcile(previous, result, header, consensus)
+        observations = Proof.fetch_with_source(block, rpc, consensus)
+        {metadata, proof, retry} = reconcile(previous, observations, header, consensus)
 
         result =
           Repo.query!(
@@ -91,29 +91,51 @@ defmodule Indexer.ETH2030.Worker do
   # A transport failure, a restart with consensus disabled or an EL-only
   # retry cannot clear an observed consensus conflict. Store the requirement
   # with the block so it survives worker restarts and lease expiration.
-  defp reconcile(previous, result, header, consensus) do
+  defp reconcile(previous, {result, el}, header, consensus) do
     prior = match?(%{"status" => "mismatch"}, previous)
 
     requires_consensus =
       (prior and previous["consensusRequired"] == true) or not is_nil(consensus)
 
     requires_bytes = (prior and previous["bytesRequired"] == true) or Proof.raw_proofs?()
+    el_required = el_requirement(previous, result, el)
+
+    el_recovered =
+      is_nil(el_required) or match?({:ok, _, _}, el) or (el_required == "metadata" and match?({:metadata, _}, el))
+
     confirmed = match?({:ok, _, root} when is_binary(root), result)
 
     cond do
       result == :mismatch ->
         Logger.error("ETH2030 proof binding mismatch")
 
-        {%{"status" => "mismatch", "consensusRequired" => requires_consensus, "bytesRequired" => requires_bytes}, nil,
-         600}
+        {%{
+           "status" => "mismatch",
+           "consensusRequired" => requires_consensus,
+           "bytesRequired" => requires_bytes,
+           "elRequired" => el_required
+         }, nil, 600}
 
       prior and
-          (result == :unavailable or (requires_consensus and not confirmed) or
+          (not el_recovered or result == :unavailable or (requires_consensus and not confirmed) or
              (requires_bytes and match?({:metadata, _}, result))) ->
         {previous, nil, 600}
 
       true ->
         metadata(result, header)
+    end
+  end
+
+  # With metadata alone a length conflict cannot be attributed to either
+  # endpoint. Recheck both without demanding private EL bytes from a gateway.
+  # A raw EL conflict always needs a raw EL retry, even after reconfiguration.
+  defp el_requirement(previous, result, el) do
+    prior = previous["elRequired"]
+
+    cond do
+      prior == "bytes" or (el == :mismatch and Proof.raw_proofs?()) -> "bytes"
+      el == :mismatch or (result == :mismatch and match?({:metadata, _}, el)) -> "metadata"
+      true -> prior
     end
   end
 
