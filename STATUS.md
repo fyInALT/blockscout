@@ -53,3 +53,18 @@ An additional local capture replay imported genesis through height 2, then 17040
 | public-01 block 17469 | 16 | 167664 | -77328 | Metadata matched |
 
 At 08:51:23 UTC the finalized tag and height 17469 both returned `0x204117b1a77f41cb68e88e7c689fc0d6de900440b639be8301cf21d0191f3abd`, 16 transactions and 3,249 execution block bytes. A separate capture replay passed the database, worker and API checks for that hash. The public gateway rejected raw proofs with HTTP 403. SSH to the client timed out during the banner exchange. A no-sender identity precompile call still returned -32015. Keep the rollout gates in [CHECK.md](CHECK.md) open.
+
+## Proof conflicts on public-01
+
+This follow-up targets the `eth2030` integration branch. It needs no new migration. A Dora or Lighthouse HTTP 409, malformed success response, contradictory summary or wrong proof binding now produces `mismatch`. A 404, pending finality or a transport outage still permits an EL-only result when no conflict is known. The worker checks the view before requesting a proof and the proof before requesting the envelope.
+
+A mismatch clears downloadable bytes in the same lease- and canonicality-checked database update. Retry requirements live in the existing proof JSON and stay out of API v2. A raw-proof conflict cannot recover through metadata alone. A conflict observed with consensus checks enabled needs a successful finalized cross-check. Keep the original sources available for retries. Do not clear a mismatch by resetting the database.
+
+PostgreSQL 16 regression runs on 2026-12-23 passed 44 RPC, 42 indexer, 167 explorer and 151 web cases. Two additional API replays used fresh public EL transactions and receipts, aggregation metadata, Dora views and proof downloads. Each sample had 16 transactions and 32 frame results. The replays exercised metadata, conflict, outage and recovery through the worker and HTTP endpoints. Downloads returned 404 during conflict and returned the original bytes after recovery.
+
+| EL height | Beacon slot | Proof bytes | Keccak-256 |
+| --- | --- | ---: | --- |
+| 19741 | 19783 | 168080 | `0xaf6d117b1519e8f4bfd87ebec04f29cf172870dcf94238787b364b8222eb1559` |
+| 19749 | 19791 | 168432 | `0x6066e57fe3c9738a67d1074925738358cb68491a091623068559bb77b5380c08` |
+
+The private Lighthouse header and envelope responses were simulated from the public data. The separate ETH2030 v6 verifier accepted both proofs against the claims reconstructed from the transactions. Blockscout itself checks bindings only. The live Lighthouse comparison, continuous indexing and production rollout remain open.

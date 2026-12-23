@@ -86,7 +86,9 @@ defmodule BlockScoutWeb.API.V2.BlockView do
 
   defp with_eth2030(result, %{eth2030: data, eth2030_proof: proof}) when is_map(data) do
     state = if data["uniqueClaims"] == 0, do: "empty", else: "pending"
-    Map.put(result, "eth2030", Map.put(data, "proof", proof || %{"status" => state}))
+    # Recovery requirements belong to the worker, not the API contract.
+    public_proof = if proof, do: Map.drop(proof, ["consensusRequired", "bytesRequired"]), else: %{"status" => state}
+    Map.put(result, "eth2030", Map.put(data, "proof", public_proof))
   end
 
   defp with_eth2030(result, _), do: result

@@ -63,6 +63,13 @@ defmodule BlockScoutWeb.API.V2.ETH2030ControllerTest do
            }
 
     assert get(conn, "/api/v2/blocks/#{b["hash"]}/eth2030/proof").status == 404
+
+    Repo.query!("UPDATE blocks SET eth2030_retry_at = NULL")
+    conflict = fn :beacon, _ -> {:error, :conflict} end
+    assert Indexer.ETH2030.Worker.process_one(rpc, conflict) == "mismatch"
+    quarantined = conn |> get("/api/v2/blocks/" <> b["hash"]) |> json_response(200)
+    assert quarantined["eth2030"]["proof"] == %{"status" => "mismatch"}
+    assert get(conn, "/api/v2/blocks/#{b["hash"]}/eth2030/proof").status == 404
   end
 
   test "only canonical hash-bound bytes may be downloaded", %{conn: conn} do
