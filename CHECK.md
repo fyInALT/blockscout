@@ -15,3 +15,9 @@
 - [x] Reproduce conflicting Dora responses and distinguish temporary unavailability.
 - [x] Test HTTP handling, durable mismatch, recovery, and branch changes.
 - [x] Replay public-01 transactions and proof bytes.
+
+## Follow-up review
+
+- [ ] Exercise ETH2030 RPC errors through the production HTTP transport.
+- [ ] Preserve source-specific recovery requirements across outages and restarts.
+- [ ] Re-run the relevant suites and public capture replays, then review rollout gaps.
