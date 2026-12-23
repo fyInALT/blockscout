@@ -129,7 +129,7 @@ defmodule Explorer.Chain.Address.Schema do
         field(:fetched_coin_balance, Wei)
         field(:fetched_coin_balance_block_number, :integer) :: Block.block_number() | nil
         field(:contract_code, Data)
-        field(:nonce, :integer)
+        field(:nonce, Explorer.Chain.Nonce)
         field(:decompiled, :boolean, default: false)
         field(:verified, :boolean, default: false)
         field(:stale?, :boolean, virtual: true)

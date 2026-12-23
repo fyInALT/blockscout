@@ -224,6 +224,7 @@ defmodule BlockScoutWeb.Routers.ApiRouter do
     scope "/blocks" do
       get("/", V2.BlockController, :blocks)
       get("/:block_hash_or_number_param", V2.BlockController, :block)
+      get("/:hash/eth2030/proof", V2.ETH2030Controller, :proof)
       get("/:block_hash_or_number_param/transactions", V2.BlockController, :transactions)
       get("/:block_hash_or_number_param/internal-transactions", V2.BlockController, :internal_transactions)
       get("/:block_hash_or_number_param/withdrawals", V2.BlockController, :withdrawals)

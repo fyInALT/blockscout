@@ -164,6 +164,8 @@ defmodule Explorer.Chain.Block.Schema do
         field(:gas_used, :decimal, null: false)
         field(:nonce, Hash.Nonce, null: false)
         field(:number, :integer, null: false)
+        field(:eth2030, :map)
+        field(:eth2030_proof, :map)
         field(:size, :integer)
         field(:timestamp, :utc_datetime_usec, null: false)
         field(:total_difficulty, :decimal)
@@ -249,7 +251,7 @@ defmodule Explorer.Chain.Block do
   alias Explorer.Utility.AddressIdToAddressHash
   alias Explorer.Utility.MissingBlockRange
 
-  @optional_attrs ~w(size refetch_needed total_difficulty difficulty base_fee_per_gas)a
+  @optional_attrs ~w(eth2030 size refetch_needed total_difficulty difficulty base_fee_per_gas)a
 
   @chain_type_optional_attrs (case @chain_type do
                                 :rsk ->

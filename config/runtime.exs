@@ -2046,3 +2046,30 @@ Code.require_file("#{config_env()}.exs", "config/runtime")
 for config <- "../apps/*/config/runtime/#{config_env()}.exs" |> Path.expand(__DIR__) |> Path.wildcard() do
   Code.require_file("#{config_env()}.exs", Path.dirname(config))
 end
+
+case System.get_env("ETH2030_PROFILE") do
+  nil ->
+    :ok
+
+  "eth2030-8288-p0-v6" = profile ->
+    unless System.get_env("CHAIN_ID") == "8288002" and ConfigHelper.chain_type() == :ethereum do
+      raise "ETH2030_PROFILE requires CHAIN_TYPE=ethereum and CHAIN_ID=8288002"
+    end
+
+    config :ethereum_jsonrpc, :eth2030_profile, profile
+    config :indexer, :eth2030_raw_proofs, ConfigHelper.parse_bool_env_var("ETH2030_FETCH_PROOF_BYTES")
+
+  _ ->
+    raise "Unknown ETH2030_PROFILE"
+end
+
+case {System.get_env("ETH2030_BEACON_URL"), System.get_env("ETH2030_DORA_URL")} do
+  {nil, nil} ->
+    :ok
+
+  {beacon, dora} when is_binary(beacon) and is_binary(dora) ->
+    config :indexer, :eth2030_consensus, {String.trim_trailing(beacon, "/"), String.trim_trailing(dora, "/")}
+
+  _ ->
+    raise "Set both ETH2030_BEACON_URL and ETH2030_DORA_URL"
+end

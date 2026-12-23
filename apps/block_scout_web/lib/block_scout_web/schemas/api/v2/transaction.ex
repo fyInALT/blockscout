@@ -323,6 +323,11 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction do
     %{
       type: :object,
       properties: %{
+        eth2030: %Schema{
+          type: :object,
+          additionalProperties: true,
+          description: "Optional public-01 frame or aggregate metadata"
+        },
         hash: General.FullHash,
         result: %Schema{
           anyOf: [
@@ -419,6 +424,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction do
               "coin_transfer",
               "contract_call",
               "contract_creation",
+              "frame_transaction",
               "rootstock_bridge",
               "rootstock_remasc",
               "token_creation",

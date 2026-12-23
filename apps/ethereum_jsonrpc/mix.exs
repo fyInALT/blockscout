@@ -63,6 +63,7 @@ defmodule EthereumJSONRPC.MixProject do
       # Static Type Checking
       {:dialyxir, "~> 1.1", only: [:dev, :test], runtime: false},
       {:ex_keccak, "~> 0.7.5"},
+      {:ex_rlp, "~> 0.6.0"},
       # JSONRPC HTTP Post calls
       {:httpoison, "~> 3.0"},
 

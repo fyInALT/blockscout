@@ -51,6 +51,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.General do
     "coin_transfer",
     "contract_call",
     "contract_creation",
+    "frame_transaction",
     "token_transfer",
     "token_creation"
   ]
@@ -426,6 +427,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.General do
       description: """
       Filter by transaction type. Comma-separated list of:
       * token_transfer - Token transfer transactions
+      * frame_transaction - ETH2030 public-01 frame transactions
       * contract_creation - Contract deployment transactions
       * contract_call - Contract method call transactions
       * coin_transfer - Native coin transfer transactions

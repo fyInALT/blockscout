@@ -355,6 +355,7 @@ defmodule EthereumJSONRPC.Transaction do
     |> do_elixir_to_params()
     |> chain_type_fields(normalized_elixir)
     |> chain_identity_fields(normalized_elixir)
+    |> EthereumJSONRPC.ETH2030.params(elixir)
   end
 
   # Converts a map of the transaction parameters to the map with the corresponding atom parameters.
@@ -821,6 +822,7 @@ defmodule EthereumJSONRPC.Transaction do
     initial = (block_timestamp && %{"block_timestamp" => block_timestamp}) || %{}
 
     Enum.into(transaction, initial, &entry_to_elixir/1)
+    |> EthereumJSONRPC.ETH2030.transaction(transaction)
   end
 
   def to_elixir(transaction, _block_timestamp) when is_binary(transaction) do

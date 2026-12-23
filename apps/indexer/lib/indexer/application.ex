@@ -77,6 +77,14 @@ defmodule Indexer.Application do
         base_children
       end
 
+    children =
+      if EthereumJSONRPC.ETH2030.enabled?() and Explorer.mode() in [:all, :indexer] and
+           Application.get_env(:indexer, Indexer.Supervisor)[:enabled] do
+        [{Indexer.ETH2030.Worker, json_rpc_named_arguments} | children]
+      else
+        children
+      end
+
     opts = [
       # If the `Memory.Monitor` dies, it needs all the `Shrinkable`s to re-register, so restart them.
       strategy: :rest_for_one,
