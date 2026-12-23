@@ -9,3 +9,9 @@
 - [ ] Confirm retained proof bytes and Lighthouse/Dora agreement against two live finalized blocks.
 - [ ] Qualify genesis-to-head catch-up and trace, token and contract calls before rollout.
 - [ ] Implement the Blockscout frontend pages in the separate frontend repository.
+
+## Public-01 proof conflicts
+
+- [ ] Reproduce conflicting Dora responses and distinguish temporary unavailability.
+- [ ] Test HTTP handling, durable mismatch, recovery, and branch changes.
+- [ ] Replay public-01 transactions and proof bytes.
