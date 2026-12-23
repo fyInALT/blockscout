@@ -735,6 +735,7 @@ defmodule Explorer.Chain.Import.Runner.Transactions do
               index: fragment("EXCLUDED.index"),
               input: fragment("EXCLUDED.input"),
               nonce: fragment("EXCLUDED.nonce"),
+              eth2030: fragment("EXCLUDED.eth2030"),
               r: fragment("EXCLUDED.r"),
               s: fragment("EXCLUDED.s"),
               status: fragment("EXCLUDED.status"),
@@ -753,35 +754,36 @@ defmodule Explorer.Chain.Import.Runner.Transactions do
             ]
           ],
           where:
-            fragment(
-              "(EXCLUDED.block_hash, EXCLUDED.block_number, EXCLUDED.block_consensus, EXCLUDED.block_timestamp, EXCLUDED.created_contract_address_hash, EXCLUDED.created_contract_code_indexed_at, EXCLUDED.cumulative_gas_used, EXCLUDED.from_address_hash, EXCLUDED.gas, EXCLUDED.gas_price, EXCLUDED.gas_used, EXCLUDED.index, EXCLUDED.input, EXCLUDED.nonce, EXCLUDED.r, EXCLUDED.s, EXCLUDED.status, EXCLUDED.to_address_hash, EXCLUDED.v, EXCLUDED.value, EXCLUDED.earliest_processing_start, EXCLUDED.revert_reason, EXCLUDED.max_priority_fee_per_gas, EXCLUDED.max_fee_per_gas, EXCLUDED.type, EXCLUDED.has_token_transfers) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              transaction.block_hash,
-              transaction.block_number,
-              transaction.block_consensus,
-              transaction.block_timestamp,
-              transaction.created_contract_address_hash,
-              transaction.created_contract_code_indexed_at,
-              transaction.cumulative_gas_used,
-              transaction.from_address_hash,
-              transaction.gas,
-              transaction.gas_price,
-              transaction.gas_used,
-              transaction.index,
-              transaction.input,
-              transaction.nonce,
-              transaction.r,
-              transaction.s,
-              transaction.status,
-              transaction.to_address_hash,
-              transaction.v,
-              transaction.value,
-              transaction.earliest_processing_start,
-              transaction.revert_reason,
-              transaction.max_priority_fee_per_gas,
-              transaction.max_fee_per_gas,
-              transaction.type,
-              transaction.has_token_transfers
-            )
+            fragment("EXCLUDED.eth2030 IS DISTINCT FROM ?", transaction.eth2030) or
+              fragment(
+                "(EXCLUDED.block_hash, EXCLUDED.block_number, EXCLUDED.block_consensus, EXCLUDED.block_timestamp, EXCLUDED.created_contract_address_hash, EXCLUDED.created_contract_code_indexed_at, EXCLUDED.cumulative_gas_used, EXCLUDED.from_address_hash, EXCLUDED.gas, EXCLUDED.gas_price, EXCLUDED.gas_used, EXCLUDED.index, EXCLUDED.input, EXCLUDED.nonce, EXCLUDED.r, EXCLUDED.s, EXCLUDED.status, EXCLUDED.to_address_hash, EXCLUDED.v, EXCLUDED.value, EXCLUDED.earliest_processing_start, EXCLUDED.revert_reason, EXCLUDED.max_priority_fee_per_gas, EXCLUDED.max_fee_per_gas, EXCLUDED.type, EXCLUDED.has_token_transfers) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                transaction.block_hash,
+                transaction.block_number,
+                transaction.block_consensus,
+                transaction.block_timestamp,
+                transaction.created_contract_address_hash,
+                transaction.created_contract_code_indexed_at,
+                transaction.cumulative_gas_used,
+                transaction.from_address_hash,
+                transaction.gas,
+                transaction.gas_price,
+                transaction.gas_used,
+                transaction.index,
+                transaction.input,
+                transaction.nonce,
+                transaction.r,
+                transaction.s,
+                transaction.status,
+                transaction.to_address_hash,
+                transaction.v,
+                transaction.value,
+                transaction.earliest_processing_start,
+                transaction.revert_reason,
+                transaction.max_priority_fee_per_gas,
+                transaction.max_fee_per_gas,
+                transaction.type,
+                transaction.has_token_transfers
+              )
         )
       end
   end

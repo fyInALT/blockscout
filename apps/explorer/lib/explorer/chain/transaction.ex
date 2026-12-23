@@ -232,7 +232,7 @@ defmodule Explorer.Chain.Transaction.Schema do
         field(:index, :integer)
         field(:created_contract_code_indexed_at, :utc_datetime_usec)
         field(:input, Data)
-        field(:nonce, :integer) :: non_neg_integer() | nil
+        field(:nonce, Explorer.Chain.Nonce) :: non_neg_integer() | nil
         field(:r, :decimal)
         field(:s, :decimal)
         field(:status, Status)
@@ -242,6 +242,7 @@ defmodule Explorer.Chain.Transaction.Schema do
         field(:revert_reason, :string)
         field(:max_priority_fee_per_gas, Wei)
         field(:max_fee_per_gas, Wei)
+        field(:eth2030, :map)
         field(:type, :integer)
         field(:has_error_in_internal_transactions, :boolean)
         field(:fhe_operations_count, :integer)
@@ -356,7 +357,7 @@ defmodule Explorer.Chain.Transaction do
 
   alias Explorer.SmartContract.SigProviderInterface
 
-  @optional_attrs ~w(max_priority_fee_per_gas max_fee_per_gas block_hash block_number
+  @optional_attrs ~w(eth2030 max_priority_fee_per_gas max_fee_per_gas block_hash block_number
                      block_consensus block_timestamp created_contract_address_hash
                      cumulative_gas_used earliest_processing_start error gas_price
                      gas_used index created_contract_code_indexed_at status
@@ -2941,6 +2942,10 @@ defmodule Explorer.Chain.Transaction do
           join(query, :inner, [transaction], address in assoc(transaction, :to_address), as: :to_address)
         )
 
+      :frame_transaction ->
+        dynamic([t], ^dynamic or not is_nil(t.eth2030))
+        |> apply_filter_by_type_to_transactions_inner(remain, query)
+
       :contract_creation ->
         dynamic
         |> filter_contract_creation_dynamic()
@@ -2977,7 +2982,7 @@ defmodule Explorer.Chain.Transaction do
   defp apply_filter_by_type_to_transactions_inner(dynamic_query, _, query), do: {dynamic_query, query}
 
   defp filter_contract_creation_dynamic(dynamic) do
-    dynamic([transaction], ^dynamic or is_nil(transaction.to_address_hash))
+    dynamic([transaction], ^dynamic or (is_nil(transaction.to_address_hash) and is_nil(transaction.eth2030)))
   end
 
   defp filter_transaction_dynamic(dynamic) do

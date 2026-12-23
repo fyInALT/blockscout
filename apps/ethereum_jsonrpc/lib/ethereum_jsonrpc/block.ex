@@ -366,6 +366,7 @@ defmodule EthereumJSONRPC.Block do
     elixir
     |> do_elixir_to_params()
     |> chain_type_fields(elixir)
+    |> EthereumJSONRPC.ETH2030.params(elixir)
   end
 
   defp do_elixir_to_params(
@@ -918,6 +919,7 @@ defmodule EthereumJSONRPC.Block do
   """
   def to_elixir(block) when is_map(block) do
     Enum.into(block, %{}, &entry_to_elixir(&1, block))
+    |> EthereumJSONRPC.ETH2030.block(block)
   end
 
   defp entry_to_elixir({key, quantity}, _block)

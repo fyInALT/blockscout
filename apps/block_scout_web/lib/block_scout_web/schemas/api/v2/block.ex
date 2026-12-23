@@ -459,6 +459,11 @@ defmodule BlockScoutWeb.Schemas.API.V2.Block.Common do
           minimum: 0,
           description: "Block size in bytes (length of the RLP-encoded block)."
         },
+        eth2030: %Schema{
+          type: :object,
+          additionalProperties: true,
+          description: "Optional public-01 frame or aggregate metadata"
+        },
         hash: General.FullHash,
         parent_hash: General.FullHash,
         difficulty:

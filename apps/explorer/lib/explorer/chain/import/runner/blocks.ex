@@ -628,6 +628,7 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
       number: dynamic(fragment("EXCLUDED.number")),
       parent_hash: dynamic(fragment("EXCLUDED.parent_hash")),
       size: dynamic(fragment("EXCLUDED.size")),
+      eth2030: dynamic([block], fragment("COALESCE(EXCLUDED.eth2030, ?)", block.eth2030)),
       timestamp: dynamic(fragment("EXCLUDED.timestamp")),
       total_difficulty: dynamic(fragment("EXCLUDED.total_difficulty")),
       refetch_needed: dynamic(fragment("EXCLUDED.refetch_needed")),
@@ -641,23 +642,24 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
     base_condition =
       dynamic(
         [block],
-        fragment(
-          "(EXCLUDED.consensus, EXCLUDED.difficulty, EXCLUDED.gas_limit, EXCLUDED.gas_used, EXCLUDED.miner_hash, EXCLUDED.nonce, EXCLUDED.number, EXCLUDED.parent_hash, EXCLUDED.size, EXCLUDED.timestamp, EXCLUDED.total_difficulty, EXCLUDED.refetch_needed, EXCLUDED.base_fee_per_gas, EXCLUDED.is_empty) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          block.consensus,
-          block.difficulty,
-          block.gas_limit,
-          block.gas_used,
-          block.miner_hash,
-          block.nonce,
-          block.number,
-          block.parent_hash,
-          block.size,
-          block.timestamp,
-          block.total_difficulty,
-          block.refetch_needed,
-          block.base_fee_per_gas,
-          block.is_empty
-        )
+        fragment("? IS NULL AND EXCLUDED.eth2030 IS NOT NULL", block.eth2030) or
+          fragment(
+            "(EXCLUDED.consensus, EXCLUDED.difficulty, EXCLUDED.gas_limit, EXCLUDED.gas_used, EXCLUDED.miner_hash, EXCLUDED.nonce, EXCLUDED.number, EXCLUDED.parent_hash, EXCLUDED.size, EXCLUDED.timestamp, EXCLUDED.total_difficulty, EXCLUDED.refetch_needed, EXCLUDED.base_fee_per_gas, EXCLUDED.is_empty) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            block.consensus,
+            block.difficulty,
+            block.gas_limit,
+            block.gas_used,
+            block.miner_hash,
+            block.nonce,
+            block.number,
+            block.parent_hash,
+            block.size,
+            block.timestamp,
+            block.total_difficulty,
+            block.refetch_needed,
+            block.base_fee_per_gas,
+            block.is_empty
+          )
       )
 
     # `updated_at` tells when the block was last imported:

@@ -59,6 +59,7 @@ defmodule Indexer.MixProject do
       {:ex_keccak, "~> 0.7.5"},
       # RLP encoding
       {:ex_rlp, "~> 0.6.0"},
+      {:httpoison, "~> 3.0"},
       # Importing to database
       {:explorer, in_umbrella: true},
       # ex_secp256k1 crypto functions

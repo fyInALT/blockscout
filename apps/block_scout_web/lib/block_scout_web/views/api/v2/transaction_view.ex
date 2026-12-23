@@ -646,8 +646,16 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
     }
 
     result
+    |> with_frame_data(transaction, single_transaction?)
     |> with_chain_type_fields(transaction, single_transaction?, conn, watchlist_names)
   end
+
+  defp with_frame_data(result, %{eth2030: data}, single?) when is_map(data) do
+    fields = if single?, do: data, else: Map.take(data, ~w(nonceSeq sender payer inlineProofs))
+    Map.put(result, "eth2030", fields)
+  end
+
+  defp with_frame_data(result, _, _), do: result
 
   defp base_fee_per_gas(transaction) do
     transaction.block && transaction.block.base_fee_per_gas
@@ -999,10 +1007,10 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
         :contract_creation
       ) do
     types =
-      if is_nil(to_address_hash) do
-        [:contract_creation | types]
-      else
-        types
+      cond do
+        is_map(transaction.eth2030) -> [:frame_transaction | types]
+        is_nil(to_address_hash) -> [:contract_creation | types]
+        true -> types
       end
 
     transaction_types(transaction, types, :contract_call)

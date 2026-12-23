@@ -207,6 +207,7 @@ defmodule EthereumJSONRPC.Receipt do
     elixir
     |> do_elixir_to_params()
     |> chain_type_fields(elixir)
+    |> EthereumJSONRPC.ETH2030.params(elixir)
   end
 
   def do_elixir_to_params(
@@ -356,6 +357,7 @@ defmodule EthereumJSONRPC.Receipt do
     receipt
     |> Enum.reduce({:ok, %{}}, &entry_reducer/2)
     |> ok!(receipt)
+    |> EthereumJSONRPC.ETH2030.receipt(receipt)
   end
 
   defp entry_reducer(entry, acc) do

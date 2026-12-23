@@ -1,0 +1,449 @@
+# SPDX-License-Identifier: LicenseRef-Blockscout
+defmodule Indexer.ETH2030Test do
+  use Explorer.DataCase, async: false
+  alias EthereumJSONRPC.{Blocks, ETH2030, Receipt, Transaction}
+  alias EthereumJSONRPC.ETH2030.Claims
+  alias Explorer.Chain
+  alias Indexer.Block.Fetcher.Receipts
+  alias Indexer.ETH2030.{Proof, Worker}
+
+  @dir Path.expand("../fixtures/eth2030", __DIR__)
+  @genesis "0x877c98ab8270e784505e0b135bba22b1d0db6b12bdd31f3054c18a7e26fecffd"
+  defp fixture(name), do: File.read!(Path.join(@dir, name <> ".json")) |> Jason.decode!()
+
+  setup do
+    raw = Application.get_env(:indexer, :eth2030_raw_proofs)
+    Application.put_env(:indexer, :eth2030_raw_proofs, true)
+    prev = Application.get_env(:ethereum_jsonrpc, :eth2030_profile)
+    Application.put_env(:ethereum_jsonrpc, :eth2030_profile, ETH2030.profile())
+
+    on_exit(fn ->
+      if is_nil(raw),
+        do: Application.delete_env(:indexer, :eth2030_raw_proofs),
+        else: Application.put_env(:indexer, :eth2030_raw_proofs, raw)
+
+      if prev,
+        do: Application.put_env(:ethereum_jsonrpc, :eth2030_profile, prev),
+        else: Application.delete_env(:ethereum_jsonrpc, :eth2030_profile)
+    end)
+
+    :ok
+  end
+
+  defp parse(blocks) do
+    batch = Enum.with_index(blocks, fn block, i -> %{id: i, result: block} end)
+    Blocks.from_responses(batch, Map.new(batch, fn q -> {q.id, %{}} end))
+  end
+
+  defp import_blocks(blocks, receipts) do
+    p = parse(blocks)
+    assert p.errors == []
+    rs = Enum.map(receipts, &Receipt.elixir_to_params(Receipt.to_elixir(&1)))
+    txs = Receipts.put(p.transactions_params, rs) |> Enum.map(&Map.put(&1, :block_consensus, true))
+    bs = Enum.map(p.blocks_params, &Map.put(&1, :consensus, true))
+    addresses = Indexer.Transform.Addresses.extract_addresses(%{blocks: bs, transactions: txs})
+
+    assert {:ok, _} =
+             Chain.import(%{addresses: %{params: addresses}, blocks: %{params: bs}, transactions: %{params: txs}})
+
+    txs
+  end
+
+  test "network identity, default-off isolation and reserved nonce space" do
+    assert :ok =
+             ETH2030.check_network!(fn
+               "eth_chainId", [] -> {:ok, "0x7e7702"}
+               "eth_getBlockByNumber", ["0x0", false] -> {:ok, %{"number" => "0x0", "hash" => @genesis}}
+             end)
+
+    assert_raise ArgumentError, fn -> ETH2030.check_network!(fn _, _ -> {:ok, "0x1"} end) end
+
+    assert_raise ArgumentError, fn ->
+      ETH2030.check_network!(fn
+        "eth_chainId", [] -> {:ok, "0x7e7702"}
+        _, _ -> {:ok, %{"number" => "0x0", "hash" => "0x00"}}
+      end)
+    end
+
+    tx = hd(fixture("17047")["transactions"])
+
+    for change <- [%{"nonceKeys" => ["0x1"]}, %{"chainId" => "0x1"}, %{"nonceSeq" => "0x10000000000000000"}] do
+      assert_raise MatchError, fn -> Transaction.to_elixir(Map.merge(tx, change)) end
+    end
+
+    Application.delete_env(:ethereum_jsonrpc, :eth2030_profile)
+    refute Map.has_key?(Transaction.to_elixir(tx), :eth2030)
+    legacy = Map.put(tx, "nonce", "0x11")
+    params = Transaction.elixir_to_params(Transaction.to_elixir(legacy))
+    assert params.nonce == 17
+    refute Map.has_key?(params, :eth2030)
+  end
+
+  test "real RPC pair imports once, with ordered frames, receipts and commitments" do
+    blocks = [fixture("17046"), fixture("17047")]
+
+    for _ <- 1..2 do
+      [tx | _] = import_blocks(blocks, fixture("receipts"))
+      assert tx.nonce == 8351 and tx.eth2030["nonceSeq"] == "0x209f"
+      assert length(tx.eth2030["claims"]) == 1
+      assert tx.eth2030["payer"] == tx.from_address_hash
+      assert tx.eth2030["fees"]["maxFee"] == "0x3b9aca00"
+      assert tx.gas_price == 2
+    end
+
+    assert Repo.aggregate(Chain.Block, :count) == 2
+    assert Repo.get_by!(Chain.Block, number: 17047).eth2030["uniqueClaims"] == 16
+    assert Repo.get_by!(Chain.Block, number: 17046).eth2030["uniqueClaims"] == 0
+    assert Repo.aggregate(Chain.Transaction, :count) == 16
+    assert Enum.all?(Repo.all(Chain.Transaction), &(length(&1.eth2030["frameResults"]) == 2))
+
+    assert Repo.aggregate(
+             Chain.Transaction.apply_filter_by_type_to_transactions(Chain.Transaction, [:contract_creation]),
+             :count
+           ) == 0
+
+    assert Repo.aggregate(
+             Chain.Transaction.apply_filter_by_type_to_transactions(Chain.Transaction, [:frame_transaction]),
+             :count
+           ) == 16
+  end
+
+  test "no mixing receipts or stale claims from another inclusion" do
+    b = fixture("17047")
+    [tx | _] = parse([b]).transactions_params
+    receipt = hd(fixture("receipts"))
+
+    for change <- [
+          %{"blockHash" => @genesis},
+          %{"blockNumber" => "0x1"},
+          %{"transactionIndex" => "0x1"},
+          %{"frameResults" => []}
+        ] do
+      params = Map.merge(receipt, change) |> Receipt.to_elixir() |> Receipt.elixir_to_params()
+      assert_raise ArgumentError, fn -> Receipts.put([tx], [params]) end
+    end
+
+    assert_raise ArgumentError, fn -> parse([Map.put(b, "transactions", [])]) end
+    assert_raise ArgumentError, fn -> parse([Map.put(b, "blockDepsHash", @genesis)]) end
+    [first | other] = b["transactions"]
+    bad = put_in(first, ["fees", "maxFee"], "0x1")
+    assert_raise ArgumentError, fn -> parse([Map.put(b, "transactions", [bad | other])]) end
+  end
+
+  test "displaced receipts survive a fork, remine and canonical return" do
+    block = fixture("17047")
+    receipts = fixture("receipts")
+    [tx | _] = import_blocks([block], receipts)
+    alt = ETH2030.hex(ExKeccak.hash_256("fork"))
+    other_payer = "0x" <> String.duplicate("22", 20)
+
+    other =
+      block
+      |> Map.put("hash", alt)
+      |> Map.update!("transactions", fn ts -> Enum.map(ts, &Map.put(&1, "blockHash", alt)) end)
+
+    updated = Enum.map(receipts, &Map.merge(&1, %{"blockHash" => alt, "payer" => other_payer}))
+    import_blocks([other], updated)
+    assert Repo.get!(Chain.Transaction, tx.hash).eth2030["payer"] == other_payer
+
+    assert Repo.query!("SELECT count(*) FROM eth2030_displaced WHERE block_hash = $1", [
+             ETH2030.bytes!(block["hash"], 32)
+           ]).rows == [[16]]
+
+    import_blocks([block], receipts)
+    assert Repo.get!(Chain.Transaction, tx.hash).eth2030["payer"] == tx.from_address_hash
+    assert Repo.aggregate(Chain.Transaction, :count) == 16
+  end
+
+  defp q(bytes), do: "0x" <> (:binary.decode_unsigned(bytes) |> Integer.to_string(16) |> String.downcase())
+
+  defp frame([mode, flags, target, [gas, state], value, data]) do
+    %{
+      "mode" => q(mode),
+      "flags" => q(flags),
+      "target" => if(target != "", do: ETH2030.hex(target)),
+      "limits" => %{"execution" => q(gas), "state" => q(state)},
+      "value" => q(value),
+      "data" => ETH2030.hex(data)
+    }
+  end
+
+  # The P0 vectors have their own chain ID. Exercise the wire projection below
+  # the RPC network gate, never replay them as public-01 transactions.
+  defp vector(v) do
+    <<6, payload::binary>> = Base.decode16!(v["wire"], case: :lower)
+    [chain, [], nonce, sender, frames, [max, tip], blobs] = ExRLP.decode(payload)
+
+    fields =
+      Claims.transaction(%{
+        "chainId" => q(chain),
+        "nonceSeq" => q(nonce),
+        "sender" => ETH2030.hex(sender),
+        "frames" => Enum.map(frames, &frame/1),
+        "fees" => %{"maxFee" => q(max), "maxPriorityFeePerGas" => q(tip)},
+        "blobVersionedHashes" => Enum.map(blobs, &ETH2030.hex/1),
+        "hash" => "0x" <> v["tx_hash"]
+      })
+
+    assert fields["signingHash"] == "0x" <> String.slice(v["hash40"], 0, 64)
+    %{eth2030: fields}
+  end
+
+  defp bundle do
+    vs = fixture("vectors")
+    txs = Enum.map(vs["cases"], &vector/1)
+    rows = for t <- txs, c <- t.eth2030["claims"], do: ETH2030.bytes!(c["dependency"], 90)
+    union = Enum.uniq(rows) |> Enum.sort() |> IO.iodata_to_binary()
+    proof = File.read!(Path.join(@dir, "v6.proof"))
+    deps = "0x" <> vs["block_deps_hash"]
+    digest = "0x" <> vs["dependency_proof_hash"]
+    counts = Claims.block(txs, deps, digest)
+    assert counts == %{"declarations" => 19, "uniqueClaims" => 16, "inlineProofs" => 2}
+
+    h =
+      Map.merge(counts, %{
+        "blockDepsHash" => deps,
+        "dependencyProofHash" => digest,
+        "slotNumber" => "0xa",
+        "profile" => ETH2030.profile()
+      })
+
+    b = %{hash: ETH2030.hex(ExKeccak.hash_256("fixture")), number: 10, header: h}
+
+    response =
+      Map.merge(h, %{
+        "blockHash" => b.hash,
+        "blockNumber" => "0xa",
+        "declarations" => "0x13",
+        "inlineProofs" => "0x2",
+        "uniqueClaims" => "0x10",
+        "dependencies" => ETH2030.hex(union),
+        "proofAvailable" => true,
+        "dependencyProof" => ETH2030.hex(proof),
+        "proofBytes" => q(:binary.encode_unsigned(byte_size(proof)))
+      })
+
+    {b, response, proof}
+  end
+
+  test "mixed Mode 3/5 P0 vectors and real v6 proof bindings" do
+    {b, r, proof} = bundle()
+    assert {:ok, ^proof, nil} = Proof.fetch(b, fn _, _ -> {:ok, r} end, nil)
+
+    for change <- [
+          %{"profile" => "legacy"},
+          %{"blockHash" => @genesis},
+          %{"dependencies" => "0x"},
+          %{"declarations" => "0x10"},
+          %{"proofBytes" => "0x100001"},
+          %{"proofBytes" => "0x1", "dependencyProof" => "0x00"}
+        ] do
+      assert Proof.fetch(b, fn _, _ -> {:ok, Map.merge(r, change)} end, nil) == :mismatch
+    end
+  end
+
+  test "queue handles restart after lease, unavailable EL, reorg during RPC and signed savings" do
+    {b, r, proof} = bundle()
+    insert(:block, hash: b.hash, number: b.number, consensus: true, eth2030: b.header)
+
+    rpc = fn "eth_getBlockAggregation8288", [hash, true] ->
+      assert hash == b.hash
+      {:ok, r}
+    end
+
+    retry = fn -> Repo.query!("UPDATE blocks SET eth2030_retry_at = NULL, consensus = TRUE") end
+    assert Worker.process_one(fn _, _ -> {:error, :denied} end, nil) == "unavailable"
+    assert Worker.process_one(rpc, nil) == :idle
+    retry.()
+    assert_raise RuntimeError, fn -> Worker.process_one(fn _, _ -> raise "crash" end, nil) end
+    assert Worker.process_one(rpc, nil) == :idle
+    retry.()
+
+    assert Worker.process_one(
+             fn _, _ ->
+               Repo.query!("UPDATE blocks SET consensus = false")
+               {:ok, r}
+             end,
+             nil
+           ) == :stale
+
+    assert Worker.process_one(rpc, nil) == :idle
+    retry.()
+    assert Worker.process_one(rpc, nil) == "bytes_matched"
+    assert Worker.process_one(rpc, nil) == :idle
+
+    assert Repo.query!("SELECT eth2030_proof_bytes, eth2030_proof->>'signatureByteDelta' FROM blocks WHERE consensus").rows ==
+             [[proof, "-77296"]]
+  end
+
+  test "Dora fallback requires a finalized canonical root and matching envelope bytes" do
+    {block, r, proof} = bundle()
+    h = block.header
+    root = ETH2030.hex(ExKeccak.hash_256("beacon"))
+
+    view = %{
+      "execution_hash" => block.hash,
+      "execution_number" => 10,
+      "root" => root,
+      "slot" => 10,
+      "profile" => ETH2030.profile(),
+      "orphaned" => false,
+      "finalized" => true,
+      "payload_available" => true,
+      "payload_canonical" => "canonical",
+      "aggregation" => %{
+        "status" => "aggregate",
+        "claim_count" => 16,
+        "dependencies_hash" => h["blockDepsHash"],
+        "proof_hash" => h["dependencyProofHash"],
+        "proof_bytes" => byte_size(proof)
+      },
+      "commitments" => %{
+        "status" => "match",
+        "committed_dependencies_hash" => h["blockDepsHash"],
+        "committed_proof_hash" => h["dependencyProofHash"]
+      }
+    }
+
+    envelope = %{
+      "data" => %{
+        "message" => %{
+          "beacon_block_root" => root,
+          "payload" => %{"block_hash" => block.hash, "dependency_proof" => r["dependencyProof"]}
+        }
+      }
+    }
+
+    responses = %{
+      {:beacon, "/eth/v1/beacon/headers/10"} => %{"data" => %{"root" => root, "canonical" => true}},
+      {:dora, "/slot/#{root}/pqc?format=json"} => view,
+      {:proof, "/slot/#{root}/pqc/proof"} => proof,
+      {:beacon, "/eth/v1/beacon/execution_payload_envelopes/#{root}"} => envelope
+    }
+
+    rpc = fn _, _ -> {:error, :pruned} end
+    get = fn map -> fn kind, path -> Map.fetch(map, {kind, path}) end end
+    assert {:ok, ^proof, ^root} = Proof.fetch(block, rpc, get.(responses))
+    assert :mismatch = Proof.fetch(block, fn _, _ -> {:ok, Map.put(r, "blockHash", @genesis)} end, get.(responses))
+
+    for {kind, key, value} <- [
+          {:dora, ["root"], @genesis},
+          {:dora, ["orphaned"], true},
+          {:dora, ["execution_hash"], @genesis},
+          {:dora, ["commitments", "committed_proof_hash"], @genesis},
+          {:beacon, ["data", "message", "beacon_block_root"], @genesis},
+          {:beacon, ["data", "message", "payload", "dependency_proof"], "0x"}
+        ] do
+      path =
+        if kind == :dora,
+          do: "/slot/#{root}/pqc?format=json",
+          else: "/eth/v1/beacon/execution_payload_envelopes/#{root}"
+
+      assert :mismatch = Proof.fetch(block, rpc, get.(put_in(responses, [{kind, path} | key], value)))
+    end
+
+    pending = put_in(responses, [{:dora, "/slot/#{root}/pqc?format=json"}, "finalized"], false)
+    assert :unavailable = Proof.fetch(block, rpc, get.(pending))
+  end
+
+  test "recoverable unavailable proof is distinct from a substituted proof" do
+    {b, r, _} = bundle()
+    pruned = r |> Map.drop(["dependencyProof", "proofBytes"]) |> Map.put("proofAvailable", false)
+    assert :unavailable = Proof.fetch(b, fn _, _ -> {:ok, pruned} end, nil)
+    assert :mismatch = Proof.fetch(b, fn _, _ -> {:ok, Map.put(r, "proofAvailable", false)} end, nil)
+  end
+
+  test "a full-width nonce survives numeric persistence without changing ordinary integer results" do
+    for table <- ["addresses", "transactions"] do
+      Repo.query!("ALTER TABLE #{table} ALTER COLUMN nonce TYPE numeric(20,0)")
+    end
+
+    max = 18_446_744_073_709_551_615
+    address = insert(:address, nonce: max)
+    tx = insert(:transaction, nonce: max, from_address: address)
+    assert Repo.get!(Chain.Address, address.hash).nonce == max
+    assert Repo.get!(Chain.Transaction, tx.hash).nonce == max
+    assert Repo.one(from(t in Chain.Transaction, where: t.nonce == ^max)).hash == tx.hash
+  end
+
+  test "receipt batch cannot silently overwrite a duplicate hash" do
+    [tx | _] = parse([fixture("17047")]).transactions_params
+    receipt = hd(fixture("receipts")) |> Receipt.to_elixir() |> Receipt.elixir_to_params()
+    assert_raise ArgumentError, fn -> Receipts.put([tx], [receipt, receipt]) end
+  end
+
+  test "startup validates network before the first worker request, then resumes without re-downloading" do
+    for table <- ["addresses", "transactions"] do
+      Repo.query!("ALTER TABLE #{table} ALTER COLUMN nonce TYPE numeric(20,0)")
+    end
+
+    {b, r, _} = bundle()
+    insert(:block, hash: b.hash, number: b.number, consensus: true, eth2030: b.header)
+    parent = self()
+    Mox.set_mox_global()
+
+    Mox.stub(EthereumJSONRPC.Mox, :json_rpc, fn
+      %{method: "eth_chainId"}, _ ->
+        send(parent, :network)
+        {:ok, "0x7e7702"}
+
+      %{method: "eth_getBlockByNumber", params: ["0x0", false]}, _ ->
+        {:ok, %{"number" => "0x0", "hash" => @genesis}}
+
+      %{method: "eth_getBlockAggregation8288", params: [key, true]}, _ ->
+        send(parent, {:proof, key})
+        {:ok, r}
+    end)
+
+    args = [transport: EthereumJSONRPC.Mox, transport_options: [url: "http://localhost"]]
+
+    for run <- [1, 2] do
+      pid = start_supervised!({Worker, args})
+      assert_receive :network
+      :sys.get_state(pid)
+
+      if run == 1 do
+        assert_receive {:proof, hash}
+        assert hash == b.hash
+      else
+        refute_received {:proof, _}
+      end
+
+      assert Repo.get!(Chain.Block, b.hash).eth2030_proof["status"] == "bytes_matched"
+      stop_supervised!(Worker)
+    end
+  end
+
+  test "real public gateway metadata preserves the signed delta without exposing proof bytes" do
+    import_blocks([fixture("17047")], fixture("receipts"))
+    r = fixture("aggregation")
+    Application.put_env(:indexer, :eth2030_raw_proofs, false)
+
+    rpc = fn "eth_getBlockAggregation8288", [hash, false] ->
+      assert r["blockHash"] == hash
+      {:ok, r}
+    end
+
+    assert Worker.process_one(rpc, nil) == "metadata_matched"
+
+    assert Repo.one(Chain.Block).eth2030_proof == %{
+             "status" => "metadata_matched",
+             "proofBytes" => 167_824,
+             "signatureByteDelta" => -77488
+           }
+
+    Repo.query!("UPDATE blocks SET eth2030_retry_at=NULL")
+    assert Worker.process_one(rpc, nil) == :idle
+    Application.put_env(:indexer, :eth2030_raw_proofs, true)
+
+    assert Worker.process_one(
+             fn
+               _, [_, true] -> {:error, :forbidden}
+               method, params -> rpc.(method, params)
+             end,
+             nil
+           ) == "metadata_matched"
+
+    assert Repo.query!("SELECT eth2030_proof_bytes FROM blocks").rows == [[nil]]
+  end
+end

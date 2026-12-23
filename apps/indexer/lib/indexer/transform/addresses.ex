@@ -648,8 +648,18 @@ defmodule Indexer.Transform.Addresses do
     addresses
     |> List.flatten()
     |> Enum.concat(chain_type_addresses(fetched_data, state))
+    |> Enum.concat(frame_addresses(fetched_data))
     |> merge_addresses()
   end
+
+  defp frame_addresses(%{transactions: transactions}) when is_list(transactions) do
+    for %{eth2030: fields, block_number: n} <- transactions,
+        address <- [fields["payer"] | Enum.map(fields["frames"], & &1["target"])],
+        is_binary(address),
+        do: %{hash: address, fetched_coin_balance_block_number: n}
+  end
+
+  defp frame_addresses(_), do: []
 
   def extract_addresses_from_collection(items, fields, state),
     do: Enum.flat_map(items, &extract_addresses_from_item(&1, fields, state))

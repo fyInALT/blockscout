@@ -100,9 +100,13 @@ defmodule Indexer.Block.Fetcher.Receipts do
         {transaction_hash, receipt_params}
       end)
 
+    if EthereumJSONRPC.ETH2030.enabled?() and map_size(transaction_hash_to_receipt_params) != length(receipts_params) do
+      raise ArgumentError, "ambiguous duplicate public-01 receipts"
+    end
+
     Enum.map(transactions_params, fn %{hash: transaction_hash} = transaction_params ->
       receipts_params = Map.fetch!(transaction_hash_to_receipt_params, transaction_hash)
-      merged_params = Map.merge(transaction_params, receipts_params)
+      merged_params = EthereumJSONRPC.ETH2030.merge(transaction_params, receipts_params)
 
       # Preserve the created_contract_address_hash from transaction_params if receipts_params
       # would override it with nil

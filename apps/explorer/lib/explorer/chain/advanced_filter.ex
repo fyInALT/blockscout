@@ -40,6 +40,7 @@ defmodule Explorer.Chain.AdvancedFilter do
       | {:error, :awaiting_internal_transactions}
       | {:error, reason :: String.t()}
 
+    field(:frame_transaction, :boolean, virtual: true, default: false)
     field(:created_from, Ecto.Enum, values: [:transaction, :internal_transaction, :token_transfer])
 
     belongs_to(
@@ -229,6 +230,9 @@ defmodule Explorer.Chain.AdvancedFilter do
     Stream.map(advanced_filters, fn advanced_filter ->
       type =
         cond do
+          advanced_filter.frame_transaction ->
+            "frame_transaction"
+
           advanced_filter.created_from in ~w(transaction internal_transaction)a and
               is_nil(advanced_filter.to_address_hash) ->
             "contract_creation"
@@ -254,6 +258,7 @@ defmodule Explorer.Chain.AdvancedFilter do
     %__MODULE__{
       hash: transaction.hash,
       created_from: :transaction,
+      frame_transaction: is_map(transaction.eth2030),
       input: transaction.input,
       timestamp: transaction.block_timestamp,
       status: Chain.transaction_to_status(transaction),
@@ -916,10 +921,11 @@ defmodule Explorer.Chain.AdvancedFilter do
   defp filter_transaction_by_type("CONTRACT_INTERACTION", dynamic_condition),
     do: dynamic([to_address: to_address], not is_nil(to_address.contract_code) or ^dynamic_condition)
 
-  defp filter_transaction_by_type("CONTRACT_CREATION", nil), do: dynamic([t], is_nil(t.to_address_hash))
+  defp filter_transaction_by_type("CONTRACT_CREATION", nil),
+    do: dynamic([t], is_nil(t.to_address_hash) and is_nil(t.eth2030))
 
   defp filter_transaction_by_type("CONTRACT_CREATION", dynamic_condition),
-    do: dynamic([t], is_nil(t.to_address_hash) or ^dynamic_condition)
+    do: dynamic([t], (is_nil(t.to_address_hash) and is_nil(t.eth2030)) or ^dynamic_condition)
 
   defp filter_internal_transaction_by_type("CONTRACT_CREATION", nil),
     do: dynamic([it], not is_nil(it.created_contract_address_id))

@@ -81,7 +81,15 @@ defmodule BlockScoutWeb.API.V2.BlockView do
     }
     |> chain_type_fields(block, single_block?)
     |> chain_identity_fields(block, single_block?)
+    |> with_eth2030(block)
   end
+
+  defp with_eth2030(result, %{eth2030: data, eth2030_proof: proof}) when is_map(data) do
+    state = if data["uniqueClaims"] == 0, do: "empty", else: "pending"
+    Map.put(result, "eth2030", Map.put(data, "proof", proof || %{"status" => state}))
+  end
+
+  defp with_eth2030(result, _), do: result
 
   defp prepare_rewards(rewards, block, single_block?) do
     Enum.map(rewards, &prepare_reward(&1, block, single_block?))
